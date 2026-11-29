@@ -37,7 +37,7 @@ object OpenhongguoBridge {
                 ctx,
                 ClientOptions(
                     retryAttempts = 3,
-                    deviceResets = 5, // 匿名限流时自动换设备
+                    deviceResets = 8, // 匿名限流时自动换设备
                     logger = { msg -> AppLog.i("ohg $msg") },
                 ),
             )
@@ -137,34 +137,61 @@ object OpenhongguoBridge {
      * 取流：返回与 AppPlayClient 相同结构的 JSONObject
      * {url, quality, height, source, encrypted, spadeA?, contentKey?, file?}
      */
+    /** 全局串行：匿名设备同一时间只能成功取流一次，并发会互相踩额度 */
+    private val playLock = Any()
+
     @JvmStatic
     @JvmOverloads
     fun fetchEpisode(vid: String, preferredQuality: String?, decrypt: Boolean = true): JSONObject =
-        runBlocking {
-            AppLog.i("ohg resolvePlayback vid=$vid pref=$preferredQuality")
-            val c = ensureClient()
-            val result = try {
-                c.resolvePlayback(vid)
-            } catch (e: OpenhongguoException) {
-                AppLog.e("ohg resolvePlayback ${e.code}: ${e.message}")
-                if (e.code == ErrorCode.ANONYMOUS_LIMITED || e.code == ErrorCode.DEVICE_REJECTED) {
+        synchronized(playLock) {
+            runBlocking {
+                AppLog.i("ohg resolvePlayback vid=$vid pref=$preferredQuality")
+                val c = ensureClient()
+                var last: Exception? = null
+                // 每次取流前换新设备：服务端对匿名设备「一机一次」返回模型（2026-10 起）
+                for (attempt in 1..6) {
                     try {
-                        c.resetDevice()
-                        return@runBlocking c.resolvePlayback(vid).let {
-                            pickAndMaybeDecrypt(it.playback.streams, it.contentKey?.key, preferredQuality, decrypt)
+                        if (attempt > 1) {
+                            AppLog.i("ohg 第${attempt}次：resetDevice 后重试")
+                            try { c.resetDevice() } catch (_: Exception) {}
+                            kotlinx.coroutines.delay(400L * attempt)
+                        } else {
+                            // 首次也尽量用新设备，避免详情/预缓存用过的身份
+                            try { c.resetDevice() } catch (_: Exception) {}
                         }
-                    } catch (e2: Exception) {
-                        throw IllegalStateException("ohg 取流失败(限流后): ${e2.message}", e2)
+                        val result = c.resolvePlayback(vid)
+                        val keyHex = result.contentKey?.key
+                        if (result.contentKeyError != null) {
+                            AppLog.w("ohg contentKeyError: ${result.contentKeyError?.message}")
+                        }
+                        if (result.playback.streams.isEmpty()) {
+                            AppLog.w("ohg streams 空，换设备重试")
+                            last = IllegalStateException("empty streams")
+                            continue
+                        }
+                        AppLog.i("ohg streams=${result.playback.streams.size} key=${!keyHex.isNullOrBlank()} try=$attempt")
+                        return@runBlocking pickAndMaybeDecrypt(
+                            result.playback.streams, keyHex, preferredQuality, decrypt,
+                        )
+                    } catch (e: OpenhongguoException) {
+                        last = e
+                        AppLog.e("ohg try=$attempt ${e.code}: ${e.message}")
+                        if (e.code != ErrorCode.ANONYMOUS_LIMITED
+                            && e.code != ErrorCode.DEVICE_REJECTED
+                            && e.code != ErrorCode.SIGNATURE_REJECTED
+                        ) {
+                            break
+                        }
+                    } catch (e: Exception) {
+                        last = e
+                        AppLog.e("ohg try=$attempt: ${e.message}")
                     }
                 }
-                throw IllegalStateException("ohg 取流失败: ${e.code} ${e.message}", e)
+                throw IllegalStateException(
+                    "ohg 取流失败: ${last?.message ?: "unknown"}",
+                    last,
+                )
             }
-            val keyHex = result.contentKey?.key
-            if (result.contentKeyError != null) {
-                AppLog.w("ohg contentKeyError: ${result.contentKeyError?.message}")
-            }
-            AppLog.i("ohg streams=${result.playback.streams.size} key=${!keyHex.isNullOrBlank()}")
-            pickAndMaybeDecrypt(result.playback.streams, keyHex, preferredQuality, decrypt)
         }
 
     private fun pickAndMaybeDecrypt(
