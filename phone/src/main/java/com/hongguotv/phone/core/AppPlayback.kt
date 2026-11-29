@@ -156,27 +156,40 @@ object AppPlayback {
             }
             AppLog.i("设备#${round + 1} did=${id.deviceId} iid=${id.installId} forceNew=$forceNew cookies=${id.cookies.keys}")
 
-            // 0) 单集 video_model：level4 + platform1024（N3urda 11-26 实网有效）
-            for (host in VIDEO_MODEL_HOSTS) {
-                for (useSign in listOf(true, false)) {
-                    try {
-                        val list = fetchVideoModelSingle(id, vid, host, signed = useSign, deviceLevel = 4)
-                        if (list.isNotEmpty()) {
-                            AppLog.i("video_model成功 sign=$useSign n=${list.size}")
-                            return list
-                        }
-                        errors += "vm空"
-                    } catch (e: Exception) {
-                        errors += "vm:${e.message}"
-                        AppLog.w("video_model失败 sign=$useSign: ${e.message}")
+            // 0) openhongguo 主路径：player/v1 + V5 + 有序 query + device_level=1
+            for (host in PLAYER_API_HOSTS) {
+                try {
+                    val list = fetchV5Post(id, vid, host, deviceLevel = 1, scene = "player")
+                    if (list.isNotEmpty()) {
+                        AppLog.i("V5/openhongguo 成功 n=${list.size} q=${list.first().quality}")
+                        return list
                     }
+                    errors += "V5空"
+                } catch (e: Exception) {
+                    errors += "V5:${e.message}"
+                    AppLog.w("V5 失败: ${e.message}")
                 }
             }
 
-            // 1) preload L4（reading.snssdk.com）
+            // 1) video_model 单集（备用）
+            for (host in VIDEO_MODEL_HOSTS) {
+                try {
+                    val list = fetchVideoModelSingle(id, vid, host, signed = true, deviceLevel = 1)
+                    if (list.isNotEmpty()) {
+                        AppLog.i("video_model成功 n=${list.size}")
+                        return list
+                    }
+                    errors += "vm空"
+                } catch (e: Exception) {
+                    errors += "vm:${e.message}"
+                    AppLog.w("video_model失败: ${e.message}")
+                }
+            }
+
+            // 2) preload
             for (host in PRELOAD_API_HOSTS) {
                 try {
-                    val list = fetchV5Post(id, vid, host, deviceLevel = 4, scene = "preload")
+                    val list = fetchV5Post(id, vid, host, deviceLevel = 1, scene = "preload")
                     if (list.isNotEmpty()) {
                         AppLog.i("preload成功 n=${list.size}")
                         return list
@@ -185,23 +198,6 @@ object AppPlayback {
                 } catch (e: Exception) {
                     errors += "preload:${e.message}"
                     AppLog.w("preload失败: ${e.message}")
-                }
-            }
-
-            // 2) player V5 L4 / L1
-            for (host in PLAYER_API_HOSTS) {
-                for (level in listOf(4, 1)) {
-                    try {
-                        val list = fetchV5Post(id, vid, host, deviceLevel = level, scene = "player")
-                        if (list.isNotEmpty()) {
-                            AppLog.i("V5成功 level=$level n=${list.size}")
-                            return list
-                        }
-                        errors += "V5空L$level"
-                    } catch (e: Exception) {
-                        errors += "V5:${e.message}"
-                        AppLog.w("V5 失败 L$level: ${e.message}")
-                    }
                 }
             }
 
@@ -388,23 +384,9 @@ object AppPlayback {
             .toString()
             .toByteArray(StandardCharsets.UTF_8)
         val body = gzip(payload)
-        val values = linkedMapOf(
-            "aid" to "8662",
-            "app_name" to "novelread",
-            "version_code" to "74532",
-            "version_name" to "7.4.5.32",
-            "channel" to "update_64",
-            "device_platform" to "android",
-            "device_type" to "25053RT47C",
-            "os_version" to "16",
-            "update_version_code" to "74532",
-            "iid" to id.installId,
-            "cdid" to id.cdid,
-            "device_id" to id.deviceId,
-            "_rticket" to now.toString(),
-        )
+        val values = playbackV5Pairs(id, now)
         val headers = linkedMapOf(
-            "User-Agent" to VIDEO_UA,
+            "User-Agent" to playbackUa(),
             "Accept" to "application/json",
             "Content-Type" to "application/json; charset=utf-8",
             "Content-Encoding" to "gzip",
@@ -449,6 +431,7 @@ object AppPlayback {
         scene: String = "player",
     ): List<Stream> {
         val now = System.currentTimeMillis()
+        // openhongguo PlaybackV5Body：level=1 → bytevc1；level=3 会下发 bytevc2
         val payload = JSONObject()
             .put(
                 "biz_param",
@@ -468,41 +451,13 @@ object AppPlayback {
             .toString()
             .toByteArray(StandardCharsets.UTF_8)
         val body = gzip(payload)
-        val useCurrent = scene == "preload" || deviceLevel >= 4
-        val values = if (useCurrent) linkedMapOf(
-            "aid" to "8662",
-            "app_name" to "novelread",
-            "version_code" to "74532",
-            "version_name" to "7.4.5.32",
-            "channel" to "update_64",
-            "device_platform" to "android",
-            "device_type" to "25053RT47C",
-            "os_version" to "16",
-            "update_version_code" to "74532",
-            "iid" to id.installId,
-            "cdid" to id.cdid,
-            "device_id" to id.deviceId,
-            "_rticket" to now.toString(),
-        ) else linkedMapOf(
-            "aid" to "8662",
-            "app_name" to "novelread",
-            "version_code" to "74332",
-            "version_name" to "7.4.3.32",
-            "channel" to "vivo_8662_64",
-            "device_platform" to "android",
-            "device_type" to "PGT-AN10",
-            "os_version" to "12",
-            "update_version_code" to "74332",
-            "iid" to id.installId,
-            "cdid" to id.cdid,
-            "device_id" to id.deviceId,
-            "_rticket" to now.toString(),
-        )
+        // openhongguo PlaybackV5Pairs：参数顺序是签名的一部分（2026-11-18 抓包）
+        val values = playbackV5Pairs(id, now)
         val signer = Signer(mobileV5 = true)
         val signed = signer.signPlayback(baseUrl, values, body, now)
         AppLog.i("V5 签名 medusaLen=${signed.headers["x-medusa"]?.length ?: 0} helios=${signed.headers["x-helios"]?.take(16)} L$deviceLevel $scene")
         val headers = linkedMapOf(
-            "User-Agent" to VIDEO_UA,
+            "User-Agent" to playbackUa(),
             "Accept" to "application/json",
             "Content-Type" to "application/json; charset=utf-8",
             "Content-Encoding" to "gzip",
@@ -511,8 +466,8 @@ object AppPlayback {
             "x-xs-from-web" to "0",
             "passport-sdk-version" to "5051452",
             "x-ss-dp" to "8662",
-            "x-tt-store-region" to "cn",
-            "x-tt-store-region-src" to "did",
+            "x-tt-store-region" to (id.cookies["store-region"] ?: "cn"),
+            "x-tt-store-region-src" to (id.cookies["store-region-src"] ?: "did"),
             "Connection" to "close",
         )
         cookieHeader(id)?.let { headers["Cookie"] = it }
@@ -529,6 +484,46 @@ object AppPlayback {
         if (biz != 0) throw IllegalStateException("code $biz")
         return parseStreams(root)
     }
+
+    /** openhongguo PlaybackV5Pairs 顺序（不可打乱） */
+    private fun playbackV5Pairs(id: Identity, now: Long): LinkedHashMap<String, String> {
+        val version = "74332"
+        val m = LinkedHashMap<String, String>()
+        m["device_platform"] = "android"
+        m["os"] = "android"
+        m["ssmix"] = "a"
+        m["_rticket"] = now.toString() // 签名时会被 ticket 偏移覆盖，位置保留
+        m["cdid"] = id.cdid
+        m["channel"] = "xiaomi_8662_64"
+        m["aid"] = "8662"
+        m["app_name"] = "novelread"
+        m["version_code"] = version
+        m["version_name"] = "7.4.3.32"
+        m["manifest_version_code"] = version
+        m["update_version_code"] = version
+        m["resolution"] = "1200*2670"
+        m["dpi"] = "460"
+        m["device_type"] = "23127PN0CC"
+        m["device_brand"] = "Xiaomi"
+        m["language"] = "zh"
+        m["os_api"] = "34"
+        m["os_version"] = "14"
+        m["ac"] = "wifi"
+        m["host_abi"] = "arm64-v8a"
+        m["dragon_device_type"] = "phone"
+        m["pv_player"] = version
+        m["compliance_status"] = "0"
+        m["need_personal_recommend"] = "1"
+        m["player_so_load"] = "1"
+        m["is_android_pad_screen"] = "0"
+        m["iid"] = id.installId
+        m["device_id"] = id.deviceId
+        return m
+    }
+
+    private fun playbackUa(): String =
+        "com.phoenix.read/74332 (Linux; U; Android 14; zh_CN; 23127PN0CC; Build/UKQ1.230804.001; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)"
+
 
     private fun fetchTabGet(id: Identity, vid: String, closeConn: Boolean, baseUrl: String = VIDEO_TAB): List<Stream> {
         // drama: video_tab 必须用 V5（Argus 会 empty body）

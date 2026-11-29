@@ -16,8 +16,8 @@ android {
         applicationId = "com.hongguotv.tv"
         minSdk = 21
         targetSdk = 34
-        versionCode = 960
-        versionName = "0.9.9"
+        versionCode = 970
+        versionName = "0.10.0"
         multiDexEnabled = true
     }
     signingConfigs {

@@ -17,8 +17,8 @@ android {
         applicationId = "com.hongguotv.phone"
         minSdk = 24
         targetSdk = 35
-        versionCode = 960
-        versionName = "0.9.9"
+        versionCode = 970
+        versionName = "0.10.0"
     }
     signingConfigs {
         create("release") {
