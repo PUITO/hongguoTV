@@ -138,9 +138,30 @@ object PlaintextCache {
         throw last ?: IllegalStateException("CDN 下载失败(403?)")
     }
 
+    /** openhongguo ContentKey（16 字节 AES hex）→ 本地明文 mp4 */
+    fun ensurePlainFileWithRawKey(url: String, keyHex: String): File {
+        val keyId = md5(url + "|raw|" + keyHex)
+        val out = File(dir, "$keyId.mp4")
+        if (out.exists() && out.length() > 1024) return out
+        val encFile = File(dir, "$keyId.enc")
+        download(url, encFile)
+        val rawKey = hex(keyHex.trim().lowercase())
+        require(rawKey.size == 16) { "contentKey 长度异常 size=${rawKey.size}" }
+        AppLog.i("ohg rawKey 解密 size=${encFile.length()}")
+        decryptToWithKey(encFile, out, rawKey)
+        //noinspection ResultOfMethodCallIgnored
+        encFile.delete()
+        enforceLimits()
+        return out
+    }
+
     private fun decryptTo(enc: File, out: File, spadeA: String) {
         val key = MediaCrypto.deriveKey(spadeA)
         AppLog.i("spade 密钥 len=${key.size}")
+        decryptToWithKey(enc, out, key)
+    }
+
+    private fun decryptToWithKey(enc: File, out: File, key: ByteArray) {
         val data = enc.readBytes()
         if (data.size < 32) throw IllegalStateException("文件过小")
         val probe = minOf(data.size, 2 * 1024 * 1024)

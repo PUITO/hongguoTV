@@ -91,6 +91,16 @@ public final class HongguoClient {
     }
 
     public static JSONObject detail(String seriesId) throws Exception {
+        // 优先 openhongguo：完整数字 vid 分集列表
+        try {
+            JSONObject ohg = com.hongguotv.phone.core.OpenhongguoBridge.detail(seriesId);
+            if (ohg != null && ohg.optJSONArray("episodes") != null
+                    && ohg.optJSONArray("episodes").length() > 0) {
+                return ohg;
+            }
+        } catch (Exception e) {
+            AppLog.w("ohg detail fallback web: " + e.getMessage());
+        }
         String html = get(ORIGIN + "/player/" + seriesId);
         if (html.isEmpty()) html = get(ORIGIN + "/detail?series_id=" + seriesId);
         html = unescape(html);
