@@ -1,6 +1,5 @@
 package com.hongguotv.phone;
 
-import com.hongguotv.phone.app.AppPlayClient;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -75,7 +74,7 @@ public final class EpisodePrefetcher {
 
     public static void prefetchNextFromNow() {
         try {
-            NowPlaying now = NowPlaying.get();
+            NowPlaying now = CastServerService.NOW;
             if (now == null || now.playlist == null) return;
             prefetchPlaylist(now.playlist, now.index);
         } catch (Exception e) {
