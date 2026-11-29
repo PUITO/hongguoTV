@@ -214,27 +214,24 @@ public final class HongguoClient {
             throw new IllegalStateException("公共源不可用 vid=" + vid);
         }
 
-        // —— App 签名 ——
+        // —— App / openhongguo（只试 1 次，失败立刻公共源）——
         Exception appErr = null;
-        for (int attempt = 1; attempt <= 2; attempt++) {
-            try {
-                AppLog.i("AppPlayClient.fetchEpisode vid=" + vid + " pref=" + pref + " try=" + attempt);
-                org.json.JSONObject app = com.hongguotv.phone.app.AppPlayClient.fetchEpisode(vid, pref);
-                if (app != null && app.optString("url").length() > 0) {
-                    String q = app.optString("quality", pref);
-                    AppLog.i("App 取流成功 q=" + q + " h=" + app.optInt("height")
-                            + " src=" + app.optString("source"));
-                    return app.put("title", "第" + episode + "集")
-                            .put("seriesId", seriesId)
-                            .put("episode", episode)
-                            .put("vid", vid);
-                }
-                AppLog.w("App 取流空 url last=" + com.hongguotv.phone.core.AppPlayback.lastError());
-            } catch (Exception e) {
-                appErr = e;
-                AppLog.e("App 取流异常 try=" + attempt + ": " + e.getMessage(), e);
-                try { com.hongguotv.phone.core.AppPlayback.clearIdentity(); } catch (Exception ignored) {}
+        try {
+            AppLog.i("AppPlayClient.fetchEpisode vid=" + vid + " pref=" + pref);
+            org.json.JSONObject app = com.hongguotv.phone.app.AppPlayClient.fetchEpisode(vid, pref);
+            if (app != null && app.optString("url").length() > 0) {
+                String q = app.optString("quality", pref);
+                AppLog.i("App 取流成功 q=" + q + " h=" + app.optInt("height")
+                        + " src=" + app.optString("source"));
+                return app.put("title", "第" + episode + "集")
+                        .put("seriesId", seriesId)
+                        .put("episode", episode)
+                        .put("vid", vid);
             }
+            AppLog.w("App 取流空 url");
+        } catch (Exception e) {
+            appErr = e;
+            AppLog.e("App 取流异常: " + e.getMessage());
         }
 
         // —— App 失败：公共源兜底（数字 vid 也可能有公开档）——

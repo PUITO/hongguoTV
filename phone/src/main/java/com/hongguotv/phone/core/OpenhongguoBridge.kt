@@ -137,7 +137,7 @@ object OpenhongguoBridge {
      * 取流：返回与 AppPlayClient 相同结构的 JSONObject
      * {url, quality, height, source, encrypted, spadeA?, contentKey?, file?}
      */
-    /** 全局串行：匿名设备同一时间只能成功取流一次，并发会互相踩额度 */
+    /** 全局串行：避免并发踩设备；失败快速返回，不做刷屏式换机 */
     private val playLock = Any()
 
     @JvmStatic
@@ -147,52 +147,45 @@ object OpenhongguoBridge {
             runBlocking {
                 AppLog.i("ohg resolvePlayback vid=$vid pref=$preferredQuality")
                 val c = ensureClient()
-                var last: Exception? = null
-                // 每次取流前换新设备：服务端对匿名设备「一机一次」返回模型（2026-10 起）
-                for (attempt in 1..6) {
-                    try {
-                        if (attempt > 1) {
-                            AppLog.i("ohg 第${attempt}次：resetDevice 后重试")
-                            try { c.resetDevice() } catch (_: Exception) {}
-                            kotlinx.coroutines.delay(400L * attempt)
-                        } else {
-                            // 首次也尽量用新设备，避免详情/预缓存用过的身份
-                            try { c.resetDevice() } catch (_: Exception) {}
-                        }
-                        val result = c.resolvePlayback(vid)
-                        val keyHex = result.contentKey?.key
-                        if (result.contentKeyError != null) {
-                            AppLog.w("ohg contentKeyError: ${result.contentKeyError?.message}")
-                        }
-                        if (result.playback.streams.isEmpty()) {
-                            AppLog.w("ohg streams 空，换设备重试")
-                            last = IllegalStateException("empty streams")
-                            continue
-                        }
-                        AppLog.i("ohg streams=${result.playback.streams.size} key=${!keyHex.isNullOrBlank()} try=$attempt")
-                        return@runBlocking pickAndMaybeDecrypt(
-                            result.playback.streams, keyHex, preferredQuality, decrypt,
-                        )
-                    } catch (e: OpenhongguoException) {
-                        last = e
-                        AppLog.e("ohg try=$attempt ${e.code}: ${e.message}")
-                        if (e.code != ErrorCode.ANONYMOUS_LIMITED
-                            && e.code != ErrorCode.DEVICE_REJECTED
-                            && e.code != ErrorCode.SIGNATURE_REJECTED
-                        ) {
-                            break
-                        }
-                    } catch (e: Exception) {
-                        last = e
-                        AppLog.e("ohg try=$attempt: ${e.message}")
+                // 只试 1 次：新设备立刻 empty = 签名被拒，再换机也无用
+                try {
+                    val result = c.resolvePlayback(vid)
+                    val keyHex = result.contentKey?.key
+                    if (result.contentKeyError != null) {
+                        AppLog.w("ohg contentKeyError: ${result.contentKeyError?.message}")
                     }
+                    if (result.playback.streams.isEmpty()) {
+                        throw IllegalStateException("ohg streams 空")
+                    }
+                    AppLog.i("ohg streams=${result.playback.streams.size} key=${!keyHex.isNullOrBlank()}")
+                    return@runBlocking pickAndMaybeDecrypt(
+                        result.playback.streams, keyHex, preferredQuality, decrypt,
+                    )
+                } catch (e: OpenhongguoException) {
+                    AppLog.e("ohg ${e.code}: ${e.message}")
+                    // 限流时再换一次设备试一次（最多共 2 次请求）
+                    if (e.code == ErrorCode.ANONYMOUS_LIMITED || e.code == ErrorCode.DEVICE_REJECTED) {
+                        try {
+                            c.resetDevice()
+                            val result = c.resolvePlayback(vid)
+                            if (result.playback.streams.isNotEmpty()) {
+                                AppLog.i("ohg 换机后成功 streams=${result.playback.streams.size}")
+                                return@runBlocking pickAndMaybeDecrypt(
+                                    result.playback.streams,
+                                    result.contentKey?.key,
+                                    preferredQuality,
+                                    decrypt,
+                                )
+                            }
+                        } catch (e2: Exception) {
+                            AppLog.e("ohg 换机后仍失败: ${e2.message}")
+                        }
+                    }
+                    throw IllegalStateException("ohg 取流失败: ${e.code} ${e.message}", e)
                 }
-                throw IllegalStateException(
-                    "ohg 取流失败: ${last?.message ?: "unknown"}",
-                    last,
-                )
             }
         }
+
 
     private fun pickAndMaybeDecrypt(
         streams: List<Stream>,
