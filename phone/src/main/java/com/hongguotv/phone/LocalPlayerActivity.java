@@ -244,6 +244,9 @@ public class LocalPlayerActivity extends Activity implements TextureView.Surface
                 int h = mp.getVideoHeight();
                 int dur = mp.getDuration();
                 AppLog.i("MediaPlayer prepared " + w + "x" + h + " durationMs=" + dur);
+                if (dur > 0 && dur < 35_000) {
+                    AppLog.w("时长偏短 durationMs=" + dur + "（可能是试看档，检查清晰度/源）");
+                }
                 loading.setVisibility(View.GONE);
                 try {
                     float speed = DeviceSettings.INSTANCE.defaultSpeed;
@@ -405,13 +408,12 @@ public class LocalPlayerActivity extends Activity implements TextureView.Surface
         }
         try {
             JSONArray eps = detail.getJSONArray("episodes");
-            if (idx < 0 || idx >= eps.length()) return;
-            JSONObject ep = eps.getJSONObject(idx);
-            String u = ep.optString("url");
-            if (u.isEmpty()) {
-                Toast.makeText(this, "本集无地址，请回详情重新取流", Toast.LENGTH_SHORT).show();
+            if (idx < 0 || idx >= eps.length()) {
+                Toast.makeText(this, "已到最后一集", Toast.LENGTH_SHORT).show();
                 return;
             }
+            final JSONObject ep = eps.getJSONObject(idx);
+            String u = ep.optString("url");
             index = idx;
             titleView.setText(detail.optString("title") + " 第" + (index + 1) + "集");
             try {
@@ -423,7 +425,44 @@ public class LocalPlayerActivity extends Activity implements TextureView.Surface
                             detail != null ? detail.optString("cover") : null);
                 }
             } catch (Exception ignored) {}
-            openPlayer(u);
+
+            // 已有可播地址：直接播
+            if (u != null && !u.isEmpty()
+                    && (u.startsWith("file://") || u.startsWith("http") || u.startsWith("/"))) {
+                openPlayer(u);
+                return;
+            }
+
+            // 无地址：连播/切集时按需取流（否则播完就停）
+            loading.setVisibility(View.VISIBLE);
+            loading.setText("解析第" + (idx + 1) + "集…");
+            final String sid = detail.optString("seriesId", seriesId == null ? "" : seriesId);
+            final String vid = ep.optString("vid");
+            final int epNo = ep.optInt("episode", idx + 1);
+            final String pref = DeviceSettings.INSTANCE.preferredQuality;
+            new Thread(() -> {
+                try {
+                    JSONObject resolved = HongguoClient.resolveEpisode(
+                            sid, vid, epNo, pref == null || pref.isEmpty() ? "1080p" : pref);
+                    String nu = resolved.optString("url", "");
+                    if (nu.isEmpty()) throw new IllegalStateException("取流空 url");
+                    synchronized (detail) {
+                        ep.put("url", nu);
+                        ep.put("quality", resolved.optString("quality", pref));
+                        ep.put("source", resolved.optString("source", "app"));
+                        ep.put("height", resolved.optInt("height", 0));
+                    }
+                    AppLog.i("连播取流成功 ep=" + epNo + " q=" + resolved.optString("quality")
+                            + " url=" + AppLog.clip(nu, 70));
+                    ui.post(() -> openPlayer(nu));
+                } catch (Exception e) {
+                    AppLog.e("连播取流失败 ep=" + epNo + ": " + e.getMessage());
+                    ui.post(() -> {
+                        loading.setText("第" + (idx + 1) + "集解析失败");
+                        Toast.makeText(this, "下一集解析失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    });
+                }
+            }, "play-index-resolve").start();
         } catch (Exception e) {
             Toast.makeText(this, "切换失败", Toast.LENGTH_SHORT).show();
         }
