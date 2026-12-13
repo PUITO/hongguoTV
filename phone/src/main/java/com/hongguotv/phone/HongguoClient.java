@@ -39,53 +39,111 @@ public final class HongguoClient {
     public static JSONArray search(String keyword) throws Exception {
         String kw = keyword == null ? "" : keyword.trim();
         if (kw.isEmpty()) return homeFeed();
-        // 官网搜索 API（hongguo-search.js 同源）
+        AppLog.i("search kw=" + kw);
+
+        // 1) openhongguo SDK（稳定、与播放同源）
+        try {
+            JSONArray ohg = com.hongguotv.phone.core.OpenhongguoBridge.search(kw);
+            if (ohg != null && ohg.length() > 0) {
+                AppLog.i("search ohg hit n=" + ohg.length());
+                return ohg;
+            }
+            AppLog.w("search ohg empty");
+        } catch (Exception e) {
+            AppLog.w("search ohg fail: " + e.getMessage());
+        }
+
+        // 2) 官网搜索 API
         try {
             String q = URLEncoder.encode(kw, "UTF-8");
             String raw = get(ORIGIN + "/api/search/result?aid=8662&query=" + q + "&page=1");
-            if (raw != null && raw.contains("searchList")) {
-                JSONObject payload = new JSONObject(raw);
-                JSONArray list = payload.optJSONArray("searchList");
-                JSONArray out = new JSONArray();
-                if (list != null) {
-                    for (int i = 0; i < list.length(); i++) {
-                        JSONObject item = list.optJSONObject(i);
-                        if (item == null) continue;
-                        JSONObject video = item.optJSONObject("video_data");
-                        if (video == null || video.length() == 0) video = item;
-                        String sid = video.optString("series_id", item.optString("keyword", ""));
-                        String title = firstNonEmpty(
-                                video.optString("series_title"),
-                                video.optString("series_name"),
-                                item.optString("name"),
-                                video.optString("title"));
-                        if (!sid.matches("\\d{6,}") || title.isEmpty()) continue;
-                        String cover = unescape(firstNonEmpty(
-                                video.optString("series_cover"),
-                                video.optString("cover")));
-                        int ep = video.optInt("episode_cnt", video.optInt("episode_count", 0));
-                        String intro = video.optString("series_intro", "");
-                        if (intro.length() > 80) intro = intro.substring(0, 80);
-                        JSONArray vids = video.optJSONArray("vid_list");
-                        out.put(new JSONObject()
-                                .put("seriesId", sid)
-                                .put("title", title)
-                                .put("cover", cover == null ? "" : cover)
-                                .put("intro", intro)
-                                .put("episodeCnt", ep)
-                                .put("vidList", vids == null ? new JSONArray() : vids)
-                                .put("source", "api"));
-                    }
+            AppLog.i("search web rawLen=" + (raw == null ? -1 : raw.length()));
+            if (raw != null && !raw.isEmpty()) {
+                JSONArray out = parseWebSearch(raw);
+                if (out.length() > 0) {
+                    AppLog.i("search web hit n=" + out.length());
+                    return out;
                 }
-                if (out.length() > 0) return out;
+                // 偶发空列表：再试 page=0 / 不带 aid
+                String raw2 = get(ORIGIN + "/api/search/result?query=" + q + "&page=1");
+                out = parseWebSearch(raw2);
+                if (out.length() > 0) {
+                    AppLog.i("search web2 hit n=" + out.length());
+                    return out;
+                }
+                AppLog.w("search web empty bodyClip=" + AppLog.clip(raw, 120));
             }
-        } catch (Exception ignored) {}
-        // fallback: homepage filter
+        } catch (Exception e) {
+            AppLog.w("search web fail: " + e.getMessage());
+        }
+
+        // 3) 推荐页标题过滤（弱兜底）
         JSONArray home = homeFeed();
         JSONArray out = new JSONArray();
         for (int i = 0; i < home.length(); i++) {
             JSONObject o = home.getJSONObject(i);
-            if (o.optString("title").contains(kw) || o.optString("intro").contains(kw)) out.put(o);
+            String title = o.optString("title");
+            String intro = o.optString("intro");
+            if (title.contains(kw) || intro.contains(kw)) out.put(o);
+        }
+        AppLog.i("search homeFilter n=" + out.length());
+        return out;
+    }
+
+    /** 解析官网 /api/search/result 多种字段形态 */
+    private static JSONArray parseWebSearch(String raw) {
+        JSONArray out = new JSONArray();
+        if (raw == null || raw.isEmpty()) return out;
+        try {
+            JSONObject payload = new JSONObject(raw);
+            JSONArray list = payload.optJSONArray("searchList");
+            if (list == null) list = payload.optJSONArray("data");
+            if (list == null) {
+                JSONObject data = payload.optJSONObject("data");
+                if (data != null) {
+                    list = data.optJSONArray("searchList");
+                    if (list == null) list = data.optJSONArray("list");
+                }
+            }
+            if (list == null) return out;
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject item = list.optJSONObject(i);
+                if (item == null) continue;
+                JSONObject video = item.optJSONObject("video_data");
+                if (video == null || video.length() == 0) video = item;
+                String sid = firstNonEmpty(
+                        video.optString("series_id"),
+                        item.optString("series_id"),
+                        item.optString("keyword"),
+                        video.optString("book_id"),
+                        item.optString("id"));
+                String title = firstNonEmpty(
+                        video.optString("series_title"),
+                        video.optString("series_name"),
+                        item.optString("name"),
+                        item.optString("title"),
+                        video.optString("title"));
+                if (sid.isEmpty() || !sid.matches("\\d{6,}") || title.isEmpty()) continue;
+                String cover = unescape(firstNonEmpty(
+                        video.optString("series_cover"),
+                        video.optString("cover"),
+                        item.optString("cover")));
+                int ep = video.optInt("episode_cnt", video.optInt("episode_count",
+                        item.optInt("episode_cnt", 0)));
+                String intro = video.optString("series_intro", item.optString("intro", ""));
+                if (intro.length() > 80) intro = intro.substring(0, 80);
+                JSONArray vids = video.optJSONArray("vid_list");
+                out.put(new JSONObject()
+                        .put("seriesId", sid)
+                        .put("title", title)
+                        .put("cover", cover == null ? "" : cover)
+                        .put("intro", intro)
+                        .put("episodeCnt", ep)
+                        .put("vidList", vids == null ? new JSONArray() : vids)
+                        .put("source", "api"));
+            }
+        } catch (Exception e) {
+            AppLog.w("parseWebSearch: " + e.getMessage());
         }
         return out;
     }

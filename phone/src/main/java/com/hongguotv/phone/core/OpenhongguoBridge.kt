@@ -62,9 +62,19 @@ object OpenhongguoBridge {
     /** 搜索短剧，返回与旧 HongguoClient.search 兼容的 JSONArray */
     @JvmStatic
     fun search(keyword: String): JSONArray = runBlocking {
-        val page = ensureClient().search(keyword)
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return@runBlocking JSONArray()
+        val c = ensureClient()
+        // 先普通 search，空则再试一次（偶发空页）
+        var page = c.search(kw)
+        if (page.items.isEmpty()) {
+            AppLog.w("ohg search empty, retry once")
+            kotlinx.coroutines.delay(300)
+            page = c.search(kw)
+        }
         val arr = JSONArray()
         for (s in page.items) {
+            if (s.id.isBlank() || s.title.isBlank()) continue
             arr.put(
                 JSONObject()
                     .put("seriesId", s.id)
@@ -76,7 +86,7 @@ object OpenhongguoBridge {
                     .put("source", "openhongguo"),
             )
         }
-        AppLog.i("ohg search q=$keyword n=${arr.length()}")
+        AppLog.i("ohg search q=$kw n=${arr.length()} hasMore=${page.hasMore}")
         arr
     }
 

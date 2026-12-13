@@ -340,16 +340,36 @@ public class MainActivity extends AppCompatActivity {
         String kw = text(searchInput);
         searching = true;
         if (listHeader != null) listHeader.setText(kw.isEmpty() ? "推荐" : ("搜索：" + kw));
-        if (searchResult != null) searchResult.setVisibility(android.view.View.VISIBLE);
+        if (searchResult != null) {
+            searchResult.setVisibility(android.view.View.VISIBLE);
+            searchResult.setText("搜索中…");
+        }
         net.execute(() -> {
             try {
                 JSONArray items = HongguoClient.search(kw);
+                String src = items.length() > 0
+                        ? items.optJSONObject(0).optString("source", "?") : "none";
+                AppLog.i("doSearch kw=" + kw + " n=" + items.length() + " src=" + src);
                 ui.post(() -> {
                     seriesAdapter.setData(items);
-                    if (items.length() == 0) toast("未找到相关剧集，可下拉推荐或换关键词");
+                    if (listHeader != null) {
+                        listHeader.setText(kw.isEmpty()
+                                ? "推荐"
+                                : ("搜索「" + kw + "」" + items.length() + " 部"));
+                    }
+                    if (searchResult != null) {
+                        searchResult.setText(items.length() == 0
+                                ? "无结果"
+                                : ("找到 " + items.length() + " 部 · " + src));
+                    }
+                    if (items.length() == 0) toast("未找到相关剧集，可换关键词或稍后再试");
                 });
             } catch (Exception e) {
-                ui.post(() -> toast("搜索失败: " + e.getMessage()));
+                AppLog.e("doSearch: " + e.getMessage());
+                ui.post(() -> {
+                    if (searchResult != null) searchResult.setText("搜索失败");
+                    toast("搜索失败: " + e.getMessage());
+                });
             }
         });
     }
